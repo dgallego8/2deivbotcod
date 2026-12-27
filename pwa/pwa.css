@@ -26,3 +26,23 @@ select:focus{outline:3px solid #d6e6cc;border-color:#729575}
 #account-list .dictionary-info{margin:12px 0}
 .account-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
 .account-actions .button{min-height:34px;padding:7px 12px}
+/* ----- Equipo: sesión, menú, tablas ----- */
+.session-chip{display:flex;align-items:center;gap:10px;font-size:.8rem;color:#68786b}
+.session-chip .button{min-height:34px;padding:6px 12px}
+.tabs{display:flex;gap:6px;overflow-x:auto;padding-bottom:2px;-webkit-overflow-scrolling:touch}
+.tab{flex:0 0 auto;border:1px solid #dde5d3;background:#f0f4e8;color:#355d40;border-radius:999px;padding:9px 13px;font-size:.78rem;font-weight:650}
+.tab[aria-selected=true]{background:var(--green);color:#fff;border-color:var(--green)}
+.filters{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.filters>div{min-width:0}
+@media(max-width:480px){.filters{grid-template-columns:1fr}}
+.table-wrap{overflow-x:auto;margin-top:14px;border:1px solid var(--line);border-radius:10px}
+.table{width:100%;border-collapse:collapse;font-size:.8rem}
+.table th,.table td{padding:9px 11px;text-align:left;border-bottom:1px solid var(--line);white-space:nowrap}
+.table th{background:#eef3e5;color:#5f744f;font-size:.66rem;letter-spacing:.08em;text-transform:uppercase}
+.table .num{text-align:right;font-variant-numeric:tabular-nums}
+.table tr:last-child td{border-bottom:0}
+.reg-total{font-weight:650;margin:14px 0 0}
+.user-row{flex-wrap:wrap}
+.user-controls{display:flex;flex-direction:column;gap:8px;flex:1 1 100%;margin-top:6px}
+.check{display:flex;align-items:center;gap:8px;margin:0;font-weight:500}
+.check input{width:auto;display:inline-block}

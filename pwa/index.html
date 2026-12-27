@@ -16,70 +16,112 @@
   <link rel="stylesheet" href="pwa.css">
   <script src="vendor/qrcode.min.js" defer></script>
   <script src="vendor/jsQR.js" defer></script>
+  <script src="vendor/supabase.js" defer></script>
   <script src="app.js" defer></script>
 </head>
 <body>
   <main class="shell">
     <header class="page-header">
       <div class="brand"><span class="brand-icon" aria-hidden="true">↗</span><span>MI BOT <span class="brand-divider">/</span> QR</span></div>
-      <span id="offline-tag" class="local-tag"><span aria-hidden="true"></span> Funciona sin internet</span>
+      <div id="session-chip" class="session-chip" hidden>
+        <span><strong id="session-user"></strong> · <span id="session-role"></span></span>
+        <button id="logout-button" type="button" class="button button-quiet">Salir</button>
+      </div>
     </header>
 
-    <section class="intro" aria-labelledby="page-title">
-      <p class="eyebrow">TU QR DE PAGO, AL INSTANTE</p>
-      <h1 id="page-title">Escribe un monto.<br>Recibe su QR.</h1>
-      <p class="intro-copy">Genera el QR de cualquier monto directamente desde este dispositivo, incluso sin conexión.</p>
+    <section id="intro" class="intro" aria-labelledby="page-title">
+      <p class="eyebrow">ACCESO DEL EQUIPO</p>
+      <h1 id="page-title">Entra con tu<br>usuario.</h1>
+      <p class="intro-copy">Genera el QR de pago de la cuenta que te asignaron. Cada código queda registrado.</p>
     </section>
 
     <div class="workspace">
-      <section id="lock-card" class="card" aria-labelledby="lock-title" hidden>
-        <div class="card-top"><span class="step-number">00</span><p class="eyebrow">ACCESO</p></div>
-        <h2 id="lock-title">Escribe la contraseña</h2>
-        <p class="muted">Escribe la contraseña para abrir la app. Se recuerda en este dispositivo y no te la volverá a pedir.</p>
-        <form id="lock-form">
-          <label for="lock-password">Contraseña</label>
-          <div class="lookup-row"><input id="lock-password" type="password" autocomplete="current-password" autocapitalize="off" spellcheck="false" required><button id="lock-button" type="submit" class="button button-primary">Entrar</button></div>
-          <p id="lock-feedback" class="feedback" role="status" aria-live="polite"></p>
+      <section id="setup-card" class="card" aria-labelledby="setup-title" hidden>
+        <div class="card-top"><span class="step-number">!</span><p class="eyebrow">FALTA CONFIGURAR</p></div>
+        <h2 id="setup-title">Todavía no hay servidor</h2>
+        <p class="muted">Esta página necesita conectarse a la base de datos de tu equipo. Falta escribir su dirección y su clave pública en <code>pwa/data/config.json</code>, siguiendo los pasos de <code>supabase/LEEME.md</code>.</p>
+      </section>
+
+      <section id="login-card" class="card" aria-labelledby="login-title" hidden>
+        <div class="card-top"><span class="step-number">00</span><p class="eyebrow">INICIAR SESIÓN</p></div>
+        <h2 id="login-title">Usuario y contraseña</h2>
+        <form id="login-form">
+          <label for="login-user">Usuario</label>
+          <input id="login-user" type="text" autocomplete="username" autocapitalize="off" spellcheck="false" required>
+          <label for="login-password">Contraseña</label>
+          <div class="lookup-row"><input id="login-password" type="password" autocomplete="current-password" autocapitalize="off" spellcheck="false" required><button id="login-button" type="submit" class="button button-primary">Entrar</button></div>
+          <p id="login-feedback" class="feedback" role="status" aria-live="polite"></p>
         </form>
       </section>
 
-      <section id="main-cards" class="main-cards" hidden>
-      <section class="card test-card" aria-labelledby="test-title">
-        <div class="card-top"><span class="step-number">01</span><p class="eyebrow">GENERA EL QR</p></div>
-        <h2 id="test-title">Escribe el monto</h2>
-        <p class="muted">Se genera la imagen con el QR de pago por ese valor. No envía mensajes.</p>
-        <form id="lookup-form">
+      <div id="app-view" class="main-cards" hidden>
+        <nav id="tabs" class="tabs" aria-label="Menú">
+          <button type="button" class="tab" data-tab="generar" aria-selected="true">Generar QR</button>
+          <button type="button" class="tab" data-tab="registro" aria-selected="false">Registro</button>
+          <button type="button" class="tab" data-tab="cuentas" aria-selected="false" data-admin hidden>Cuentas</button>
+          <button type="button" class="tab" data-tab="usuarios" aria-selected="false" data-admin hidden>Usuarios</button>
+        </nav>
+
+        <section id="tab-generar" class="card test-card" data-panel aria-labelledby="gen-title">
+          <div class="card-top"><span class="step-number">01</span><p class="eyebrow">GENERA EL QR</p></div>
+          <h2 id="gen-title">Escribe el monto</h2>
           <div id="account-picker" class="account-picker" hidden><label for="account-select">Cobrar a</label><select id="account-select"></select></div>
-          <label for="lookup-key">Monto</label>
-          <div class="lookup-row"><input id="lookup-key" name="key" type="text" inputmode="numeric" value="150.000" autocomplete="off" spellcheck="false" required><button id="lookup-button" type="submit" class="button button-primary">Consultar</button></div>
-          <p class="field-help">Cualquier valor entre $1.000 y $3.000.000. Puedes omitir los puntos: <code>150500</code> genera <code>150.500</code>, y un número corto se entiende en miles (<code>150</code> es <code>150.000</code>).</p>
-        </form>
-        <p id="lookup-feedback" class="feedback" role="status" aria-live="polite">Escribe un monto para ver su QR.</p>
-        <div id="lookup-result" class="result" hidden><div class="result-heading"><span>QR GENERADO</span><code id="result-key"></code></div><img id="result-image" alt="Plantilla con el QR del monto"><div class="result-actions"><button id="share-button" type="button" class="button button-primary">Compartir imagen</button><p id="share-feedback" class="feedback" role="status" aria-live="polite"></p></div></div>
-      </section>
+          <p id="account-fixed" class="muted" hidden>Cuenta asignada: <strong id="account-fixed-name"></strong></p>
+          <form id="lookup-form">
+            <label for="lookup-key">Monto</label>
+            <div class="lookup-row"><input id="lookup-key" name="key" type="text" inputmode="numeric" value="150.000" autocomplete="off" spellcheck="false" required><button id="lookup-button" type="submit" class="button button-primary">Generar</button></div>
+            <p class="field-help">Cualquier valor entre $1.000 y $3.000.000, en pesos enteros. Puedes omitir los puntos: <code>150500</code> genera <code>150.500</code>, y un número corto se entiende en miles (<code>150</code> es <code>150.000</code>).</p>
+          </form>
+          <p id="lookup-feedback" class="feedback" role="status" aria-live="polite">Escribe un monto para ver su QR.</p>
+          <div id="lookup-result" class="result" hidden><div class="result-heading"><span>QR GENERADO</span><code id="result-key"></code></div><img id="result-image" alt="Plantilla con el QR del monto"><div class="result-actions"><button id="share-button" type="button" class="button button-primary">Compartir imagen</button><p id="share-feedback" class="feedback" role="status" aria-live="polite"></p></div></div>
+        </section>
 
-      <section class="card settings-card" aria-labelledby="settings-title">
-        <div class="card-top"><span class="step-number">02</span><p class="eyebrow">TU CÓDIGO BASE</p></div>
-        <h2 id="settings-title">A quién se le paga</h2>
-        <p class="muted">Cada QR sale de un código de pago; la app solo le cambia el monto. Puedes guardar varias cuentas y elegir con cuál cobrar.</p>
-        <div id="account-list"></div>
-        <form id="base-form">
-          <label for="base-alias">Alias de la cuenta nueva</label>
-          <input id="base-alias" type="text" maxlength="30" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Por ejemplo: Is Mr" required>
-          <p class="field-help">Un nombre corto para reconocerla. Solo lo ves tú; no aparece en la imagen del QR.</p>
-          <label for="base-code">Código de pago</label>
-          <input id="base-code" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Pega aquí el texto del código QR" required>
-          <p class="field-help">Pega el texto de un código de pago, o elige una foto o captura de un QR y la app lo lee. Debe ser un QR con monto.</p>
-          <label for="base-image">Leer desde una imagen</label>
-          <input id="base-image" type="file" accept="image/*">
-          <div class="connection-actions upload-actions">
-            <button id="base-button" type="submit" class="button button-secondary">Guardar cuenta</button>
+        <section id="tab-registro" class="card" data-panel aria-labelledby="reg-title" hidden>
+          <div class="card-top"><span class="step-number">02</span><p class="eyebrow">REGISTRO</p></div>
+          <h2 id="reg-title">Cobros generados</h2>
+          <p id="reg-intro" class="muted">Cada QR que se genera queda anotado aquí con su monto, su usuario y su hora.</p>
+          <div class="filters">
+            <div id="reg-user-box" hidden><label for="reg-user">Usuario</label><select id="reg-user"></select></div>
+            <div><label for="reg-period">Período</label>
+              <select id="reg-period"><option value="hoy">Hoy</option><option value="7">Últimos 7 días</option><option value="30">Últimos 30 días</option><option value="todo">Todo</option></select></div>
           </div>
-          <p id="base-feedback" class="feedback" role="status" aria-live="polite"></p>
-        </form>
-        <button id="lock-now-button" type="button" class="button button-quiet lock-now">Bloquear y borrar datos del dispositivo</button>
-      </section>
-      </section>
+          <div class="connection-actions upload-actions">
+            <button id="reg-refresh" type="button" class="button button-secondary">Actualizar</button>
+            <button id="reg-csv" type="button" class="button button-quiet" data-admin hidden>Descargar CSV</button>
+          </div>
+          <p id="reg-feedback" class="feedback" role="status" aria-live="polite"></p>
+          <p id="reg-total" class="reg-total"></p>
+          <div id="reg-by-user" class="table-wrap" hidden></div>
+          <div class="table-wrap"><table class="table" id="reg-table"><thead><tr><th>Fecha</th><th data-col="usuario">Usuario</th><th>Cuenta</th><th class="num">Monto</th></tr></thead><tbody></tbody></table></div>
+        </section>
+
+        <section id="tab-cuentas" class="card" data-panel aria-labelledby="cta-title" hidden>
+          <div class="card-top"><span class="step-number">03</span><p class="eyebrow">CUENTAS</p></div>
+          <h2 id="cta-title">A quién se le paga</h2>
+          <p class="muted">Cada cuenta es un código de pago con su alias. Los asesores nunca ven el código: solo piden el QR de la cuenta que les asignes.</p>
+          <div id="account-list"></div>
+          <form id="account-form">
+            <label for="account-alias">Alias de la cuenta nueva</label>
+            <input id="account-alias" type="text" maxlength="30" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Por ejemplo: Is Mr" required>
+            <label for="account-code">Código de pago</label>
+            <input id="account-code" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Pega aquí el texto del código QR" required>
+            <p class="field-help">Pega el texto del código o lee una foto o captura de su QR. Debe traer su CRC y un monto.</p>
+            <label for="account-image">Leer desde una imagen</label>
+            <input id="account-image" type="file" accept="image/*">
+            <div class="connection-actions upload-actions"><button id="account-button" type="submit" class="button button-secondary">Guardar cuenta</button></div>
+            <p id="account-feedback" class="feedback" role="status" aria-live="polite"></p>
+          </form>
+        </section>
+
+        <section id="tab-usuarios" class="card" data-panel aria-labelledby="usr-title" hidden>
+          <div class="card-top"><span class="step-number">04</span><p class="eyebrow">USUARIOS</p></div>
+          <h2 id="usr-title">Quién puede qué</h2>
+          <p class="muted">El administrador ve y cambia todo. Cada asesor solo puede generar QR de la cuenta que le asignes aquí.</p>
+          <div id="user-list"></div>
+          <p id="user-feedback" class="feedback" role="status" aria-live="polite"></p>
+          <p class="field-help">Para crear o quitar un usuario, hazlo en Supabase, en Authentication → Users. Aparecerá aquí solo.</p>
+        </section>
+      </div>
     </div>
   </main>
 </body>

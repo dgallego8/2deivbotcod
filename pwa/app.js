@@ -1,12 +1,11 @@
 'use strict';
 
-// App estática: escribe un monto y genera la tarjeta con su QR de pago.
-// Parte de un único "código base" (pwa/data/codigo-base.txt): un código EMV en el que
-// solo cambian el monto (campo 54) y el CRC16 final (campo 63).
+// App del equipo: inicio de sesión (Supabase), menú según el rol, QR por cuenta y registro.
+// El QR lo arma la base de datos (función generar_qr) y deja el cobro anotado: un asesor
+// nunca recibe el código base de las cuentas.
 (() => {
   const byId = (id) => document.getElementById(id);
-  const BASE_URL = 'data/codigo-base.txt';
-  const ACCESS_URL = 'data/acceso.json';
+  const CONFIG_URL = 'data/config.json';
   // Plantilla propia de la app, a 1800x3200 (el doble de las medidas de AREA y NAME).
   const TEMPLATE_URL = 'assets/plantilla-hd.png';
   const SCALE = 2;
@@ -19,9 +18,12 @@
   const SHORTHAND_BELOW = 1000;
   const MAX_AMOUNT = 3000000;
   const pending = new Set();
-  let accountsPromise = null;
   let templatePromise = null;
   let lastResult = null;
+  let config = null;
+  let supa = null;
+  let me = null; // { usuario, rol, cuenta }
+  let registros = [];
 
   function feedback(id, message, tone = '') {
     const element = byId(id);
@@ -29,56 +31,30 @@
     element.dataset.tone = tone;
   }
 
-  function updateControls() {
-    byId('lookup-button').disabled = pending.has('lookup');
-    byId('lookup-button').textContent = pending.has('lookup') ? 'Generando…' : 'Consultar';
-    byId('base-button').disabled = pending.has('base');
-    byId('base-button').textContent = pending.has('base') ? 'Guardando…' : 'Guardar cuenta';
-    byId('share-button').disabled = pending.has('share');
-    byId('lock-button').disabled = pending.has('unlock');
-    byId('lock-button').textContent = pending.has('unlock') ? 'Abriendo…' : 'Entrar';
+  // Mensajes claros para los errores más comunes.
+  function friendly(error) {
+    const message = String(error?.message || error || '');
+    if (/failed to fetch|networkerror|load failed|network request failed/i.test(message)) return 'Sin conexión con el servidor. Revisa tu internet e intenta de nuevo.';
+    if (/invalid login credentials/i.test(message)) return 'Usuario o contraseña incorrectos.';
+    if (/duplicate key|already exists|unique/i.test(message)) return 'Ya hay una cuenta con ese alias. Elige otro.';
+    if (/jwt expired|invalid jwt|not authenticated|jwt/i.test(message)) return 'Tu sesión venció. Entra de nuevo.';
+    return message || 'No se pudo completar la operación.';
   }
 
-  async function action(name, work, errorFeedback) {
+  // Ejecuta una acción evitando que se repita mientras corre; muestra el error donde corresponde.
+  async function action(name, work, errorFeedback, button) {
     if (pending.has(name)) return;
     pending.add(name);
-    updateControls();
+    if (button) button.disabled = true;
     try { await work(); }
-    catch (error) { feedback(errorFeedback, error.message || 'No se pudo completar la operación.', 'error'); }
-    finally { pending.delete(name); updateControls(); }
+    catch (error) {
+      feedback(errorFeedback, friendly(error), 'error');
+      if (/sesión venció/.test(friendly(error))) showLogin();
+    } finally {
+      pending.delete(name);
+      if (button) button.disabled = false;
+    }
   }
-
-  // ---------- Datos guardados en este dispositivo (IndexedDB) ----------
-  const DB_NAME = 'mi-bot';
-  const STORE = 'dictionary';
-  const BASE_ID = 'base'; // versión anterior (un solo código); se migra a ACCOUNTS_ID
-  const ACCOUNTS_ID = 'accounts';
-  const ACCESS_ID = 'access';
-
-  function openDb() {
-    return new Promise((resolve, reject) => {
-      const request = indexedDB.open(DB_NAME, 1);
-      request.onupgradeneeded = () => request.result.createObjectStore(STORE);
-      request.onsuccess = () => resolve(request.result);
-      request.onerror = () => reject(request.error);
-    });
-  }
-
-  async function dbRequest(mode, run) {
-    const db = await openDb();
-    try {
-      return await new Promise((resolve, reject) => {
-        const tx = db.transaction(STORE, mode);
-        const request = run(tx.objectStore(STORE));
-        tx.oncomplete = () => resolve(request.result);
-        tx.onerror = tx.onabort = () => reject(tx.error || new Error('No se pudo usar el almacenamiento del dispositivo.'));
-      });
-    } finally { db.close(); }
-  }
-
-  const readRecord = (id) => dbRequest('readonly', (store) => store.get(id)).catch(() => undefined);
-  const saveRecord = (id, record) => dbRequest('readwrite', (store) => store.put(record, id));
-  const deleteRecord = (id) => dbRequest('readwrite', (store) => store.delete(id));
 
   // ---------- Código EMV: campos "id + longitud + valor" ----------
   const onlyDigits = (text) => text.replace(/\D/g, '');
@@ -135,26 +111,6 @@
     return { payload: best.payload, fields: best.fields, merchant: best.fields.find((field) => field.id === '59')?.value.trim() || 'Comercio sin nombre' };
   }
 
-  // El monto se escribe con el mismo formato que trae el código base: si el original lleva
-  // decimales ("970000.00"), el nuevo también ("150000.00"); si no ("150000"), sin ellos.
-  function amountText(fields, amount) {
-    const original = fields.find((field) => field.id === '54')?.value || '';
-    return /^\d+\.\d{2}$/.test(original) ? `${amount}.00` : String(amount);
-  }
-
-  function buildCode(fields, amount) {
-    const body = fields.slice(0, -1).map((field) => {
-      const value = field.id === '54' ? amountText(fields, amount) : field.value;
-      return field.id + String(value.length).padStart(2, '0') + value;
-    }).join('') + '6304';
-    return body + crc16(body);
-  }
-
-  // ---------- Cuentas (códigos base) ----------
-  // La cuenta publicada (pwa/data/codigo-base.txt) siempre está; además se pueden guardar otras
-  // en este dispositivo y elegir con cuál cobrar.
-  const PUBLISHED = 'published';
-
   function subfield(fields, id, subId) {
     const field = fields.find((item) => item.id === id);
     if (!field) return '';
@@ -168,18 +124,6 @@
     return '';
   }
 
-  // Comercio y los últimos 4 dígitos de su cuenta (para el detalle y para cuentas sin alias).
-  function accountDetail(account) {
-    const tag = onlyDigits(subfield(account.fields, '50', '01')).slice(-4);
-    return tag ? `${account.merchant} · …${tag}` : account.merchant;
-  }
-
-  // Lo que se muestra en el selector y en la lista: el alias, o el detalle si no tiene.
-  function accountLabel(account) {
-    return account.alias || accountDetail(account);
-  }
-
-  // El alias es solo para quien usa la app: no aparece en la imagen del QR.
   function cleanAlias(text) {
     const alias = String(text || '').replace(/\s+/g, ' ').trim();
     if (!alias) throw new Error('Escribe un alias para reconocer la cuenta.');
@@ -187,171 +131,6 @@
     return alias;
   }
 
-  function assertAliasFree(list, alias, exceptId) {
-    if (list.some((account) => account.id !== exceptId && account.alias && account.alias.toLowerCase() === alias.toLowerCase())) {
-      throw new Error(`Ya hay una cuenta con el alias «${alias}». Elige otro.`);
-    }
-  }
-
-  async function readAccountsRecord() {
-    let record = await readRecord(ACCOUNTS_ID);
-    if (!record) {
-      record = { saved: [], selected: PUBLISHED };
-      const old = await readRecord(BASE_ID); // versión de un solo código
-      if (old?.code) {
-        const id = `cuenta-${Date.now()}`;
-        record = { saved: [{ id, code: old.code, savedAt: old.savedAt }], selected: id };
-        await saveRecord(ACCOUNTS_ID, record);
-      }
-      if (old) await deleteRecord(BASE_ID);
-    }
-    return record;
-  }
-
-  function loadAccounts() {
-    if (!accountsPromise) {
-      accountsPromise = (async () => {
-        const record = await readAccountsRecord();
-        const list = [];
-        let publishedError = null;
-        try {
-          let response;
-          try { response = await fetch(BASE_URL); }
-          catch { throw new Error('No se pudo leer el código base. Abre la app una vez con internet para guardarlo.'); }
-          if (!response.ok) throw new Error('No se encontró el código base publicado (pwa/data/codigo-base.txt).');
-          // El archivo publicado tiene un código por línea: cada línea es una cuenta.
-          const lines = (await response.text()).split(/\r?\n/).filter((line) => line.trim());
-          if (!lines.length) throw new Error('El código base publicado está vacío.');
-          let firstError = null;
-          lines.forEach((line, position) => {
-            // Formato de cada línea: «alias | código» (el alias es opcional).
-            const bar = line.indexOf('|');
-            const alias = bar === -1 ? '' : line.slice(0, bar).replace(/\s+/g, ' ').trim();
-            try { list.push({ id: position === 0 ? PUBLISHED : `${PUBLISHED}-${position}`, source: 'published', alias, ...parseBase(bar === -1 ? line : line.slice(bar + 1)) }); }
-            catch (error) { firstError = firstError || error; }
-          });
-          if (!list.length) throw firstError;
-        } catch (error) { publishedError = error; }
-        for (const item of record.saved) {
-          try { list.push({ id: item.id, source: 'local', savedAt: item.savedAt, alias: item.alias || '', ...parseBase(item.code) }); }
-          catch { /* Una cuenta guardada que se dañó se omite. */ }
-        }
-        if (!list.length) throw publishedError || new Error('No hay ninguna cuenta disponible.');
-        for (const account of list) account.label = accountLabel(account);
-        const current = list.find((account) => account.id === record.selected) || list[0];
-        return { list, current, record };
-      })();
-      accountsPromise.catch(() => { accountsPromise = null; });
-    }
-    return accountsPromise;
-  }
-
-  async function loadBase() { return (await loadAccounts()).current; }
-
-  async function writeAccounts(record) {
-    await saveRecord(ACCOUNTS_ID, record);
-    accountsPromise = null;
-    byId('lookup-result').hidden = true;
-    await showBaseInfo();
-  }
-
-  async function selectAccount(id) {
-    const { record } = await loadAccounts();
-    await writeAccounts({ ...record, selected: id });
-  }
-
-  async function removeAccount(id) {
-    const { record } = await loadAccounts();
-    await writeAccounts({ saved: record.saved.filter((item) => item.id !== id), selected: record.selected === id ? PUBLISHED : record.selected });
-  }
-
-  async function renameAccount(id, alias) {
-    const { list, record } = await loadAccounts();
-    assertAliasFree(list, alias, id);
-    await writeAccounts({ ...record, saved: record.saved.map((item) => (item.id === id ? { ...item, alias } : item)) });
-  }
-
-  function accountButton(text, label, onClick) {
-    const button = document.createElement('button');
-    button.type = 'button';
-    button.className = 'button button-quiet';
-    button.textContent = text;
-    button.setAttribute('aria-label', `${text} ${label}`);
-    button.addEventListener('click', onClick);
-    return button;
-  }
-
-  function accountRow(account, selected) {
-    const row = document.createElement('div');
-    row.className = 'dictionary-info';
-    const icon = document.createElement('span');
-    icon.className = 'file-icon';
-    icon.setAttribute('aria-hidden', 'true');
-    icon.textContent = 'QR';
-    const body = document.createElement('div');
-    const name = document.createElement('strong');
-    name.textContent = account.label;
-    const detail = document.createElement('span');
-    const date = new Date(account.savedAt);
-    const when = account.source === 'local' && !Number.isNaN(date.getTime()) ? ` · ${date.toLocaleDateString('es-CO')}` : '';
-    detail.textContent = `${accountDetail(account)} · ${account.source === 'published' ? 'Publicada en GitHub' : `Guardada en este dispositivo${when}`}${selected ? ' · En uso' : ''}`;
-    const actions = document.createElement('div');
-    actions.className = 'account-actions';
-    if (!selected) actions.append(accountButton('Usar', account.label, () => action('base', () => selectAccount(account.id), 'base-feedback')));
-    if (account.source === 'local') {
-      actions.append(accountButton('Alias', account.label, () => action('base', async () => {
-        const answer = window.prompt('Alias para esta cuenta (solo lo ves tú):', account.alias || '');
-        if (answer === null) return;
-        await renameAccount(account.id, cleanAlias(answer));
-        feedback('base-feedback', 'Alias actualizado.', 'success');
-      }, 'base-feedback')));
-      actions.append(accountButton('Quitar', account.label, () => action('base', async () => {
-        if (!window.confirm(`¿Quitar «${account.label}» de este dispositivo?`)) return;
-        await removeAccount(account.id);
-        feedback('base-feedback', 'Cuenta quitada.', 'success');
-      }, 'base-feedback')));
-    }
-    body.append(name, detail, actions);
-    row.append(icon, body);
-    return row;
-  }
-
-  async function showBaseInfo() {
-    const box = byId('account-list');
-    const picker = byId('account-picker');
-    try {
-      const { list, current } = await loadAccounts();
-      box.replaceChildren(...list.map((account) => accountRow(account, account.id === current.id)));
-      const select = byId('account-select');
-      select.replaceChildren(...list.map((account) => {
-        const option = document.createElement('option');
-        option.value = account.id;
-        option.textContent = account.label;
-        return option;
-      }));
-      select.value = current.id;
-      picker.hidden = list.length < 2;
-    } catch (error) {
-      const row = document.createElement('div');
-      row.className = 'dictionary-info';
-      row.dataset.error = 'true';
-      const body = document.createElement('div');
-      const name = document.createElement('strong');
-      name.textContent = 'No se pudo leer el código base';
-      const detail = document.createElement('span');
-      detail.textContent = error.message;
-      body.append(name, detail);
-      row.append(body);
-      box.replaceChildren(row);
-      picker.hidden = true;
-    }
-  }
-
-  byId('account-select').addEventListener('change', (event) => {
-    action('base', () => selectAccount(event.target.value), 'lookup-feedback');
-  });
-
-  // ---------- Agregar una cuenta ----------
   async function decodeImageFile(file) {
     const url = URL.createObjectURL(file);
     try {
@@ -377,48 +156,6 @@
     } finally { URL.revokeObjectURL(url); }
   }
 
-  byId('base-image').addEventListener('change', () => action('base', async () => {
-    const file = byId('base-image').files[0];
-    if (!file) return;
-    feedback('base-feedback', 'Leyendo el QR de la imagen…');
-    const code = await decodeImageFile(file);
-    const base = parseBase(code);
-    byId('base-code').value = base.payload;
-    feedback('base-feedback', `QR leído: ${base.merchant}. Pulsa «Guardar cuenta» para añadirla.`, 'success');
-  }, 'base-feedback').finally(() => { byId('base-image').value = ''; }));
-
-  byId('base-form').addEventListener('submit', (event) => {
-    event.preventDefault();
-    action('base', async () => {
-      const alias = cleanAlias(byId('base-alias').value);
-      const base = parseBase(byId('base-code').value);
-      const { list, record } = await loadAccounts();
-      const existing = list.find((account) => account.payload === base.payload);
-      if (existing) {
-        if (existing.source === 'local') {
-          assertAliasFree(list, alias, existing.id);
-          await writeAccounts({ ...record, saved: record.saved.map((item) => (item.id === existing.id ? { ...item, alias } : item)), selected: existing.id });
-          byId('base-alias').value = '';
-          byId('base-code').value = '';
-          feedback('base-feedback', `Esa cuenta ya estaba guardada; ahora se llama «${alias}» y está en uso.`, 'success');
-        } else {
-          await writeAccounts({ ...record, selected: existing.id });
-          byId('base-code').value = '';
-          feedback('base-feedback', `Esa cuenta ya está publicada como «${existing.label}». Ahora está en uso.`, 'success');
-        }
-        return;
-      }
-      assertAliasFree(list, alias, null);
-      const id = `cuenta-${Date.now()}`;
-      await writeAccounts({ saved: [...record.saved, { id, code: base.payload, alias, savedAt: new Date().toISOString() }], selected: id });
-      if (navigator.storage?.persist) navigator.storage.persist().catch(() => {});
-      byId('base-alias').value = '';
-      byId('base-code').value = '';
-      feedback('base-feedback', `Cuenta guardada como «${alias}». Los QR nuevos se generan con ella; puedes cambiar de cuenta arriba, en «Cobrar a».`, 'success');
-    }, 'base-feedback');
-  });
-
-  // ---------- Monto ----------
   // Acepta "150000", "150.500", "$ 99,999" o "75 mil". Un número corto se entiende en miles.
   function amountFrom(text) {
     if (!/^[\s$]*\d[\d.,\s]*(mil|k)?\s*$/i.test(text)) return null;
@@ -514,8 +251,6 @@
     });
   }
 
-  byId('lookup-key').addEventListener('focus', (event) => event.target.select());
-
   // ---------- Mantener la pantalla encendida mientras se muestra el QR ----------
   let wakeLock = null;
   async function keepAwake() {
@@ -526,36 +261,6 @@
     } catch { wakeLock = null; }
   }
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') keepAwake(); });
-
-  byId('lookup-form').addEventListener('submit', (event) => {
-    event.preventDefault();
-    action('lookup', async () => {
-      const text = byId('lookup-key').value;
-      byId('lookup-result').hidden = true;
-      if (!text.trim()) throw new Error('Escribe un monto.');
-      const amount = amountFrom(text);
-      if (amount === null) throw new Error('Escribe el monto solo con números, por ejemplo 150000.');
-      if (amount < MIN_AMOUNT || amount > MAX_AMOUNT) {
-        throw new Error(`Solo se generan montos entre $${formatAmount(MIN_AMOUNT)} y $${formatAmount(MAX_AMOUNT)}.`);
-      }
-      feedback('lookup-feedback', 'Generando el QR…');
-      const base = await loadBase();
-      const key = formatAmount(amount);
-      const blob = await renderQrCard(buildCode(base.fields, amount), base.merchant);
-      const image = byId('result-image');
-      if (image.src.startsWith('blob:')) URL.revokeObjectURL(image.src);
-      image.src = URL.createObjectURL(blob);
-      lastResult = { key, blob };
-      byId('lookup-key').value = key;
-      byId('result-key').textContent = key;
-      byId('lookup-result').hidden = false;
-      byId('lookup-key').blur();
-      keepAwake();
-      requestAnimationFrame(() => byId('lookup-result').scrollIntoView({ behavior: 'smooth', block: 'start' }));
-      feedback('share-feedback', '');
-      feedback('lookup-feedback', `QR verificado para $${key}.`, 'success');
-    }, 'lookup-feedback');
-  });
 
   // ---------- Compartir imagen ----------
   byId('share-button').addEventListener('click', () => action('share', async () => {
@@ -578,99 +283,430 @@
     feedback('share-feedback', 'Imagen descargada.', 'success');
   }, 'share-feedback'));
 
-  // ---------- Contraseña de acceso (en el sitio solo se publica su hash) ----------
-  const fromBase64 = (text) => Uint8Array.from(atob(text), (char) => char.charCodeAt(0));
-  const toBase64 = (bytes) => btoa(String.fromCharCode(...bytes));
+  byId('lookup-key').addEventListener('focus', (event) => event.target.select());
 
-  async function fetchAccess() {
+  // ---------- Pantallas ----------
+  const show = (id, visible) => { byId(id).hidden = !visible; };
+
+  function showSetup() {
+    show('setup-card', true); show('login-card', false); show('app-view', false);
+    show('intro', true); show('session-chip', false);
+  }
+
+  function showLogin() {
+    me = null;
+    lastResult = null;
+    show('setup-card', false); show('login-card', true); show('app-view', false);
+    show('intro', true); show('session-chip', false);
+    byId('lookup-result').hidden = true;
+  }
+
+  function isAdmin() { return me?.rol === 'admin'; }
+
+  function showApp() {
+    show('setup-card', false); show('login-card', false); show('app-view', true);
+    show('intro', false); show('session-chip', true);
+    byId('session-user').textContent = me.usuario;
+    byId('session-role').textContent = isAdmin() ? 'Administrador' : 'Asesor';
+    for (const element of document.querySelectorAll('[data-admin]')) element.hidden = !isAdmin();
+    byId('reg-user-box').hidden = !isAdmin();
+    document.querySelector('#reg-table th[data-col="usuario"]').hidden = !isAdmin();
+    byId('reg-title').textContent = isAdmin() ? 'Cobros generados' : 'Mis cobros';
+    byId('reg-intro').textContent = isAdmin()
+      ? 'Cada QR que se genera queda anotado aquí con su monto, su usuario y su hora.'
+      : 'Los QR que has generado, con su monto y su hora. Solo lectura.';
+    selectTab('generar');
+  }
+
+  function selectTab(name) {
+    for (const tab of document.querySelectorAll('.tab')) tab.setAttribute('aria-selected', String(tab.dataset.tab === name));
+    for (const panel of document.querySelectorAll('[data-panel]')) panel.hidden = panel.id !== `tab-${name}`;
+    if (name === 'generar') prepareGenerate().catch((error) => feedback('lookup-feedback', friendly(error), 'error'));
+    if (name === 'registro') loadRegistro().catch((error) => feedback('reg-feedback', friendly(error), 'error'));
+    if (name === 'cuentas') loadCuentas().catch((error) => feedback('account-feedback', friendly(error), 'error'));
+    if (name === 'usuarios') loadUsuarios().catch((error) => feedback('user-feedback', friendly(error), 'error'));
+  }
+
+  byId('tabs').addEventListener('click', (event) => {
+    const tab = event.target.closest('.tab');
+    if (tab && !tab.hidden) selectTab(tab.dataset.tab);
+  });
+
+  // ---------- Sesión ----------
+  const userToEmail = (user) => {
+    const text = user.trim().toLowerCase();
+    return text.includes('@') ? text : `${text}@${config.dominioUsuario || 'mibot.app'}`;
+  };
+
+  async function enter() {
+    const { data, error } = await supa.rpc('mi_perfil');
+    if (error) throw error;
+    if (!data) { await supa.auth.signOut(); throw new Error('Tu usuario todavía no está configurado. Avísale al administrador.'); }
+    if (!data.activo) { await supa.auth.signOut(); throw new Error('Tu usuario está desactivado. Avísale al administrador.'); }
+    me = data;
+    showApp();
+  }
+
+  byId('login-form').addEventListener('submit', (event) => {
+    event.preventDefault();
+    action('login', async () => {
+      const user = byId('login-user').value.trim();
+      const password = byId('login-password').value;
+      if (!user || !password) throw new Error('Escribe tu usuario y tu contraseña.');
+      feedback('login-feedback', 'Entrando…');
+      const { error } = await supa.auth.signInWithPassword({ email: userToEmail(user), password });
+      if (error) throw error;
+      byId('login-password').value = '';
+      feedback('login-feedback', '');
+      await enter();
+    }, 'login-feedback', byId('login-button'));
+  });
+
+  byId('logout-button').addEventListener('click', async () => {
+    try { await supa.auth.signOut(); } catch { /* Sin conexión: igual se cierra aquí. */ }
+    showLogin();
+    feedback('login-feedback', '');
+  });
+
+  // ---------- Generar QR ----------
+  let cuentasActivas = [];
+
+  async function prepareGenerate() {
+    if (isAdmin()) {
+      const { data, error } = await supa.from('cuentas').select('id,alias,activa').order('creada');
+      if (error) throw error;
+      cuentasActivas = (data || []).filter((cuenta) => cuenta.activa);
+      const select = byId('account-select');
+      const current = select.value;
+      select.replaceChildren(...cuentasActivas.map((cuenta) => {
+        const option = document.createElement('option');
+        option.value = cuenta.id;
+        option.textContent = cuenta.alias;
+        return option;
+      }));
+      if (cuentasActivas.some((cuenta) => cuenta.id === current)) select.value = current;
+      show('account-picker', cuentasActivas.length > 0);
+      show('account-fixed', false);
+      if (!cuentasActivas.length) feedback('lookup-feedback', 'Todavía no hay cuentas activas. Agrega una en «Cuentas».', 'error');
+    } else {
+      show('account-picker', false);
+      show('account-fixed', true);
+      byId('account-fixed-name').textContent = me.cuenta || 'ninguna todavía';
+      if (!me.cuenta) feedback('lookup-feedback', 'No tienes una cuenta asignada. Pídele al administrador que te asigne una.', 'error');
+    }
+  }
+
+  byId('lookup-form').addEventListener('submit', (event) => {
+    event.preventDefault();
+    action('lookup', async () => {
+      const text = byId('lookup-key').value;
+      byId('lookup-result').hidden = true;
+      if (!text.trim()) throw new Error('Escribe un monto.');
+      const amount = amountFrom(text);
+      if (amount === null) throw new Error('Escribe el monto solo con números, por ejemplo 150000.');
+      if (amount < MIN_AMOUNT || amount > MAX_AMOUNT) {
+        throw new Error(`Solo se generan montos entre $${formatAmount(MIN_AMOUNT)} y $${formatAmount(MAX_AMOUNT)}.`);
+      }
+      feedback('lookup-feedback', 'Generando el QR…');
+      const account = isAdmin() ? byId('account-select').value || null : null;
+      // La base de datos arma el código, lo registra y lo devuelve.
+      const { data, error } = await supa.rpc('generar_qr', { p_monto: amount, p_cuenta: account });
+      if (error) throw error;
+      const key = formatAmount(data.monto);
+      const blob = await renderQrCard(data.payload, data.comercio || 'Comercio');
+      const image = byId('result-image');
+      if (image.src.startsWith('blob:')) URL.revokeObjectURL(image.src);
+      image.src = URL.createObjectURL(blob);
+      lastResult = { key, blob };
+      byId('lookup-key').value = key;
+      byId('result-key').textContent = key;
+      byId('lookup-result').hidden = false;
+      byId('lookup-key').blur();
+      keepAwake();
+      requestAnimationFrame(() => byId('lookup-result').scrollIntoView({ behavior: 'smooth', block: 'start' }));
+      feedback('share-feedback', '');
+      feedback('lookup-feedback', `QR verificado para $${key} · ${data.cuenta}. Quedó anotado en el registro.`, 'success');
+    }, 'lookup-feedback', byId('lookup-button'));
+  });
+
+  // ---------- Registro ----------
+  const money = (value) => `$${formatAmount(Math.round(Number(value)))}`;
+
+  function sinceDate(period) {
+    const now = new Date();
+    if (period === 'hoy') return new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    if (period === '7' || period === '30') return new Date(now.getTime() - Number(period) * 86400000);
+    return null;
+  }
+
+  async function loadRegistro() {
+    if (isAdmin()) {
+      const { data } = await supa.from('perfiles').select('usuario').order('usuario');
+      const select = byId('reg-user');
+      const current = select.value;
+      select.replaceChildren(...[{ usuario: '' }, ...(data || [])].map((row) => {
+        const option = document.createElement('option');
+        option.value = row.usuario;
+        option.textContent = row.usuario || 'Todos';
+        return option;
+      }));
+      select.value = current;
+    }
+    feedback('reg-feedback', 'Cargando…');
+    let query = supa.from('registros').select('id,creado,usuario,cuenta_alias,monto').order('creado', { ascending: false }).limit(1000);
+    const since = sinceDate(byId('reg-period').value);
+    if (since) query = query.gte('creado', since.toISOString());
+    const user = byId('reg-user').value;
+    if (isAdmin() && user) query = query.eq('usuario', user);
+    const { data, error } = await query;
+    if (error) throw error;
+    registros = data || [];
+    renderRegistro();
+    feedback('reg-feedback', registros.length >= 1000 ? 'Se muestran los últimos 1.000 cobros; acota el período para ver el resto.' : '');
+  }
+
+  function cell(text, className) {
+    const td = document.createElement('td');
+    td.textContent = text;
+    if (className) td.className = className;
+    return td;
+  }
+
+  function renderRegistro() {
+    const body = document.querySelector('#reg-table tbody');
+    body.replaceChildren(...registros.map((row) => {
+      const tr = document.createElement('tr');
+      tr.append(cell(new Date(row.creado).toLocaleString('es-CO', { dateStyle: 'short', timeStyle: 'short' })));
+      if (isAdmin()) tr.append(cell(row.usuario));
+      tr.append(cell(row.cuenta_alias), cell(money(row.monto), 'num'));
+      return tr;
+    }));
+    const total = registros.reduce((sum, row) => sum + Number(row.monto), 0);
+    byId('reg-total').textContent = registros.length
+      ? `${registros.length} ${registros.length === 1 ? 'cobro' : 'cobros'} · ${money(total)} en total`
+      : 'No hay cobros en este período.';
+    const box = byId('reg-by-user');
+    const byUser = new Map();
+    for (const row of registros) {
+      const entry = byUser.get(row.usuario) || { count: 0, sum: 0 };
+      entry.count += 1; entry.sum += Number(row.monto);
+      byUser.set(row.usuario, entry);
+    }
+    if (isAdmin() && byUser.size > 1) {
+      const table = document.createElement('table');
+      table.className = 'table';
+      table.innerHTML = '<thead><tr><th>Usuario</th><th class="num">Cobros</th><th class="num">Total</th></tr></thead>';
+      const tbody = document.createElement('tbody');
+      for (const [usuario, entry] of [...byUser].sort((a, b) => b[1].sum - a[1].sum)) {
+        const tr = document.createElement('tr');
+        tr.append(cell(usuario), cell(String(entry.count), 'num'), cell(money(entry.sum), 'num'));
+        tbody.append(tr);
+      }
+      table.append(tbody);
+      box.replaceChildren(table);
+      box.hidden = false;
+    } else { box.replaceChildren(); box.hidden = true; }
+    byId('reg-csv').disabled = !registros.length;
+  }
+
+  byId('reg-refresh').addEventListener('click', () => action('reg', loadRegistro, 'reg-feedback', byId('reg-refresh')));
+  byId('reg-period').addEventListener('change', () => action('reg', loadRegistro, 'reg-feedback'));
+  byId('reg-user').addEventListener('change', () => action('reg', loadRegistro, 'reg-feedback'));
+
+  byId('reg-csv').addEventListener('click', () => {
+    const escapeCsv = (value) => `"${String(value).replace(/"/g, '""')}"`;
+    const lines = [['Fecha', 'Usuario', 'Cuenta', 'Monto'].join(',')].concat(registros.map((row) => [
+      escapeCsv(new Date(row.creado).toLocaleString('es-CO')), escapeCsv(row.usuario), escapeCsv(row.cuenta_alias), Math.round(Number(row.monto)),
+    ].join(',')));
+    const blob = new Blob(['\uFEFF' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8' });
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(blob);
+    link.download = `cobros-${new Date().toISOString().slice(0, 10)}.csv`;
+    document.body.append(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(link.href), 10000);
+  });
+
+  // ---------- Cuentas (solo administrador) ----------
+  let cuentas = [];
+
+  function smallButton(text, label, onClick) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'button button-quiet';
+    button.textContent = text;
+    button.setAttribute('aria-label', `${text} ${label}`);
+    button.addEventListener('click', onClick);
+    return button;
+  }
+
+  function accountRow(cuenta) {
+    let detail = 'Código con problemas';
     try {
-      const response = await fetch(ACCESS_URL);
+      const base = parseBase(cuenta.codigo);
+      const tag = onlyDigits(subfield(base.fields, '50', '01')).slice(-4);
+      detail = tag ? `${base.merchant} · …${tag}` : base.merchant;
+    } catch { /* Se muestra el aviso. */ }
+    const row = document.createElement('div');
+    row.className = 'dictionary-info';
+    row.dataset.error = String(!cuenta.activa);
+    const icon = document.createElement('span');
+    icon.className = 'file-icon';
+    icon.setAttribute('aria-hidden', 'true');
+    icon.textContent = 'QR';
+    const body = document.createElement('div');
+    const name = document.createElement('strong');
+    name.textContent = cuenta.alias;
+    const info = document.createElement('span');
+    info.textContent = `${detail} · ${cuenta.activa ? 'Activa' : 'Desactivada'}`;
+    const actions = document.createElement('div');
+    actions.className = 'account-actions';
+    actions.append(
+      smallButton('Alias', cuenta.alias, () => action('cuenta', async () => {
+        const answer = window.prompt('Alias para esta cuenta:', cuenta.alias);
+        if (answer === null) return;
+        const alias = cleanAlias(answer);
+        const { error } = await supa.from('cuentas').update({ alias }).eq('id', cuenta.id);
+        if (error) throw error;
+        feedback('account-feedback', 'Alias actualizado.', 'success');
+        await loadCuentas();
+      }, 'account-feedback')),
+      smallButton(cuenta.activa ? 'Desactivar' : 'Activar', cuenta.alias, () => action('cuenta', async () => {
+        const { error } = await supa.from('cuentas').update({ activa: !cuenta.activa }).eq('id', cuenta.id);
+        if (error) throw error;
+        feedback('account-feedback', cuenta.activa ? 'Cuenta desactivada: nadie puede generar QR con ella.' : 'Cuenta activada.', 'success');
+        await loadCuentas();
+      }, 'account-feedback')),
+      smallButton('Eliminar', cuenta.alias, () => action('cuenta', async () => {
+        if (!window.confirm(`¿Eliminar «${cuenta.alias}»? Los asesores que la tengan asignada se quedarán sin cuenta. Los cobros ya registrados se conservan.`)) return;
+        const { error } = await supa.from('cuentas').delete().eq('id', cuenta.id);
+        if (error) throw error;
+        feedback('account-feedback', 'Cuenta eliminada.', 'success');
+        await loadCuentas();
+      }, 'account-feedback')),
+    );
+    body.append(name, info, actions);
+    row.append(icon, body);
+    return row;
+  }
+
+  async function loadCuentas() {
+    const { data, error } = await supa.from('cuentas').select('id,alias,codigo,activa,creada').order('creada');
+    if (error) throw error;
+    cuentas = data || [];
+    byId('account-list').replaceChildren(...(cuentas.length
+      ? cuentas.map(accountRow)
+      : [Object.assign(document.createElement('p'), { className: 'muted', textContent: 'Todavía no hay cuentas. Agrega la primera abajo.' })]));
+  }
+
+  byId('account-image').addEventListener('change', () => action('cuenta-imagen', async () => {
+    const file = byId('account-image').files[0];
+    if (!file) return;
+    feedback('account-feedback', 'Leyendo el QR de la imagen…');
+    const base = parseBase(await decodeImageFile(file));
+    byId('account-code').value = base.payload;
+    feedback('account-feedback', `QR leído: ${base.merchant}. Escribe un alias y pulsa «Guardar cuenta».`, 'success');
+  }, 'account-feedback').finally(() => { byId('account-image').value = ''; }));
+
+  byId('account-form').addEventListener('submit', (event) => {
+    event.preventDefault();
+    action('cuenta', async () => {
+      const alias = cleanAlias(byId('account-alias').value);
+      const base = parseBase(byId('account-code').value);
+      const { error } = await supa.from('cuentas').insert({ alias, codigo: base.payload });
+      if (error) throw error;
+      byId('account-alias').value = '';
+      byId('account-code').value = '';
+      feedback('account-feedback', `Cuenta guardada como «${alias}» (${base.merchant}).`, 'success');
+      await loadCuentas();
+    }, 'account-feedback', byId('account-button'));
+  });
+
+  // ---------- Usuarios (solo administrador) ----------
+  async function loadUsuarios() {
+    const [{ data: perfiles, error }, { data: lista }] = await Promise.all([
+      supa.from('perfiles').select('id,usuario,rol,cuenta_id,activo').order('usuario'),
+      supa.from('cuentas').select('id,alias,activa').order('creada'),
+    ]);
+    if (error) throw error;
+    const box = byId('user-list');
+    box.replaceChildren(...(perfiles || []).map((perfil) => {
+      const row = document.createElement('div');
+      row.className = 'dictionary-info user-row';
+      const icon = document.createElement('span');
+      icon.className = 'file-icon';
+      icon.setAttribute('aria-hidden', 'true');
+      icon.textContent = perfil.rol === 'admin' ? 'AD' : 'AS';
+      const body = document.createElement('div');
+      const name = document.createElement('strong');
+      name.textContent = perfil.usuario;
+      const info = document.createElement('span');
+      info.textContent = perfil.rol === 'admin' ? 'Administrador · ve y cambia todo' : 'Asesor · solo genera QR de su cuenta';
+      body.append(name, info);
+      const controls = document.createElement('div');
+      controls.className = 'user-controls';
+      const select = document.createElement('select');
+      select.setAttribute('aria-label', `Cuenta de ${perfil.usuario}`);
+      if (perfil.rol === 'admin') {
+        select.append(Object.assign(document.createElement('option'), { textContent: 'Todas las cuentas' }));
+        select.disabled = true;
+      } else {
+        select.append(Object.assign(document.createElement('option'), { value: '', textContent: 'Sin cuenta asignada' }));
+        for (const cuenta of lista || []) {
+          select.append(Object.assign(document.createElement('option'), { value: cuenta.id, textContent: cuenta.activa ? cuenta.alias : `${cuenta.alias} (desactivada)` }));
+        }
+        select.value = perfil.cuenta_id || '';
+        select.addEventListener('change', () => action('usuario', async () => {
+          const { error: failure } = await supa.from('perfiles').update({ cuenta_id: select.value || null }).eq('id', perfil.id);
+          if (failure) throw failure;
+          feedback('user-feedback', `Listo: ${perfil.usuario} ahora usa ${select.selectedOptions[0].textContent.toLowerCase()}.`, 'success');
+        }, 'user-feedback'));
+      }
+      const label = document.createElement('label');
+      label.className = 'check';
+      const check = document.createElement('input');
+      check.type = 'checkbox';
+      check.checked = perfil.activo;
+      check.disabled = perfil.usuario === me.usuario;
+      check.addEventListener('change', () => action('usuario', async () => {
+        const { error: failure } = await supa.from('perfiles').update({ activo: check.checked }).eq('id', perfil.id);
+        if (failure) { check.checked = !check.checked; throw failure; }
+        feedback('user-feedback', check.checked ? `${perfil.usuario} puede entrar de nuevo.` : `${perfil.usuario} ya no puede generar QR.`, 'success');
+      }, 'user-feedback'));
+      label.append(check, document.createTextNode(' Activo'));
+      controls.append(select, label);
+      row.append(icon, body, controls);
+      return row;
+    }));
+  }
+
+  // ---------- Arranque ----------
+  async function loadConfig() {
+    try {
+      const response = await fetch(CONFIG_URL, { cache: 'no-store' });
       if (!response.ok) return null;
       const file = await response.json();
-      return file.v === 1 && file.salt && file.hash && file.iterations ? file : null;
+      return file.supabaseUrl && file.supabaseAnonKey ? file : null;
     } catch { return null; }
   }
 
-  async function hashPassword(password, access) {
-    const material = await crypto.subtle.importKey('raw', new TextEncoder().encode(password), 'PBKDF2', false, ['deriveBits']);
-    const bits = await crypto.subtle.deriveBits({ name: 'PBKDF2', salt: fromBase64(access.salt), iterations: access.iterations, hash: 'SHA-256' }, material, 256);
-    return toBase64(new Uint8Array(bits));
-  }
-
-  async function isUnlocked() {
-    const access = await fetchAccess();
-    // Sin archivo de contraseña (aún no configurada): la app queda abierta.
-    if (!access) return true;
-    return (await readRecord(ACCESS_ID))?.hash === access.hash;
-  }
-
-  async function unlock(password) {
-    const access = await fetchAccess();
-    if (!access) throw new Error('No se pudo leer la configuración de la contraseña. Abre la app con internet.');
-    if (await hashPassword(password, access) !== access.hash) throw new Error('Contraseña incorrecta.');
-    await saveRecord(ACCESS_ID, { hash: access.hash, savedAt: new Date().toISOString() });
-    if (navigator.storage?.persist) navigator.storage.persist().catch(() => {});
-  }
-
   async function start() {
-    const open = await isUnlocked();
-    byId('lock-card').hidden = open;
-    byId('main-cards').hidden = !open;
-    if (open) await showBaseInfo();
+    config = await loadConfig();
+    if (!config || !window.supabase?.createClient) { showSetup(); return; }
+    supa = window.supabase.createClient(config.supabaseUrl, config.supabaseAnonKey, {
+      auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: false },
+    });
+    supa.auth.onAuthStateChange((event) => { if (event === 'SIGNED_OUT') showLogin(); });
+    try {
+      const { data } = await supa.auth.getSession();
+      if (data?.session) await enter(); else showLogin();
+    } catch (error) {
+      showLogin();
+      feedback('login-feedback', friendly(error), 'error');
+    }
   }
 
-  const ATTEMPTS_KEY = 'mi-bot-intentos';
-  function attempts() {
-    try { return { count: 0, until: 0, ...JSON.parse(localStorage.getItem(ATTEMPTS_KEY)) }; }
-    catch { return { count: 0, until: 0 }; }
-  }
-  function saveAttempts(value) {
-    try { value ? localStorage.setItem(ATTEMPTS_KEY, JSON.stringify(value)) : localStorage.removeItem(ATTEMPTS_KEY); }
-    catch { /* Sin almacenamiento: no se limita. */ }
-  }
-
-  byId('lock-form').addEventListener('submit', (event) => {
-    event.preventDefault();
-    action('unlock', async () => {
-      const password = byId('lock-password').value;
-      if (!password) throw new Error('Escribe la contraseña.');
-      const wait = Math.ceil((attempts().until - Date.now()) / 1000);
-      if (wait > 0) throw new Error(`Demasiados intentos. Espera ${wait} s y vuelve a probar.`);
-      feedback('lock-feedback', 'Abriendo…');
-      try { await unlock(password); }
-      catch (error) {
-        if (error.message === 'Contraseña incorrecta.') {
-          const count = attempts().count + 1;
-          // Desde el tercer fallo: 5 s, 10 s, 20 s… hasta 5 minutos.
-          const delay = count >= 3 ? Math.min(5000 * 2 ** (count - 3), 300000) : 0;
-          saveAttempts({ count, until: Date.now() + delay });
-        }
-        throw error;
-      }
-      saveAttempts(null);
-      byId('lock-password').value = '';
-      feedback('lock-feedback', '');
-      await start();
-    }, 'lock-feedback');
-  });
-
-  byId('lock-now-button').addEventListener('click', () => action('lock', async () => {
-    await Promise.all([deleteRecord(ACCESS_ID), deleteRecord(ACCOUNTS_ID), deleteRecord(BASE_ID), deleteRecord('local')]);
-    accountsPromise = null;
-    lastResult = null;
-    byId('lookup-result').hidden = true;
-    feedback('base-feedback', '');
-    await start();
-  }, 'base-feedback'));
-
-  // ---------- Estado de conexión y service worker ----------
-  function updateOnlineLabel() {
-    byId('offline-tag').lastChild.textContent = navigator.onLine ? ' Funciona sin internet' : ' Sin internet';
-  }
-  window.addEventListener('online', updateOnlineLabel);
-  window.addEventListener('offline', updateOnlineLabel);
-  updateOnlineLabel();
-  updateControls();
   start();
 
   if ('serviceWorker' in navigator) {
