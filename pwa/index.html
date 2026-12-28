@@ -60,6 +60,7 @@
           <button type="button" class="tab" data-tab="registro" aria-selected="false">Registro</button>
           <button type="button" class="tab" data-tab="cuentas" aria-selected="false" data-admin hidden>Cuentas</button>
           <button type="button" class="tab" data-tab="usuarios" aria-selected="false" data-admin hidden>Usuarios</button>
+          <button type="button" class="tab" data-tab="cuenta" aria-selected="false">Mi cuenta</button>
         </nav>
 
         <section id="tab-generar" class="card test-card" data-panel aria-labelledby="gen-title">
@@ -119,7 +120,43 @@
           <p class="muted">El administrador ve y cambia todo. Cada asesor solo puede generar QR de la cuenta que le asignes aquí.</p>
           <div id="user-list"></div>
           <p id="user-feedback" class="feedback" role="status" aria-live="polite"></p>
-          <p class="field-help">Para crear o quitar un usuario, hazlo en Supabase, en Authentication → Users. Aparecerá aquí solo.</p>
+          <form id="newuser-form">
+            <h3 class="subtitle">Agregar un usuario</h3>
+            <label for="newuser-name">Usuario (con el que entra)</label>
+            <input id="newuser-name" type="text" maxlength="30" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Por ejemplo: jm" required>
+            <label for="newuser-display">Nombre para mostrar (opcional)</label>
+            <input id="newuser-display" type="text" maxlength="30" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Por ejemplo: JM">
+            <label for="newuser-pass">Contraseña</label>
+            <div class="lookup-row"><input id="newuser-pass" type="text" minlength="6" maxlength="72" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Mínimo 6 caracteres" required><button id="newuser-generate" type="button" class="button button-secondary">Generar</button></div>
+            <label for="newuser-account">Cuenta que podrá usar</label>
+            <select id="newuser-account"></select>
+            <p class="field-help">Se crea como asesor: solo genera QR de la cuenta que elijas. Cada uno puede cambiar su nombre y su contraseña en «Mi cuenta». Para quitar a alguien, desmarca «Activo».</p>
+            <div class="connection-actions upload-actions"><button id="newuser-button" type="submit" class="button button-secondary">Crear usuario</button></div>
+          </form>
+        </section>
+
+        <section id="tab-cuenta" class="card" data-panel aria-labelledby="me-title" hidden>
+          <div class="card-top"><span class="step-number">05</span><p class="eyebrow">MI CUENTA</p></div>
+          <h2 id="me-title">Mis datos</h2>
+          <p class="muted">Tu usuario para entrar es <strong id="me-login"></strong>. Aquí cambias el nombre que se muestra y tu contraseña.</p>
+          <form id="name-form">
+            <label for="me-name">Nombre para mostrar</label>
+            <input id="me-name" type="text" maxlength="30" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Por ejemplo: JM">
+            <p class="field-help">Es el que se ve en el registro de cobros. Hasta 30 caracteres.</p>
+            <div class="connection-actions upload-actions"><button id="name-button" type="submit" class="button button-secondary">Guardar nombre</button></div>
+            <p id="name-feedback" class="feedback" role="status" aria-live="polite"></p>
+          </form>
+          <form id="password-form">
+            <label for="pw-current">Contraseña actual</label>
+            <input id="pw-current" type="password" autocomplete="current-password" autocapitalize="off" spellcheck="false" required>
+            <label for="pw-new">Contraseña nueva</label>
+            <input id="pw-new" type="password" autocomplete="new-password" autocapitalize="off" spellcheck="false" minlength="6" required>
+            <label for="pw-new2">Repite la contraseña nueva</label>
+            <input id="pw-new2" type="password" autocomplete="new-password" autocapitalize="off" spellcheck="false" minlength="6" required>
+            <p class="field-help">Mínimo 6 caracteres. Una frase larga es más segura que una corta.</p>
+            <div class="connection-actions upload-actions"><button id="password-button" type="submit" class="button button-secondary">Cambiar contraseña</button></div>
+            <p id="password-feedback" class="feedback" role="status" aria-live="polite"></p>
+          </form>
         </section>
       </div>
     </div>

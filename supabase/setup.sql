@@ -23,8 +23,10 @@ create table if not exists public.perfiles (
   rol       text not null default 'asesor' check (rol in ('admin', 'asesor')),
   cuenta_id uuid references public.cuentas (id) on delete set null,
   activo    boolean not null default true,
-  creado    timestamptz not null default now()
+  creado    timestamptz not null default now(),
+  nombre    text                                  -- nombre para mostrar (lo puede cambiar cada usuario)
 );
+alter table public.perfiles add column if not exists nombre text;
 
 create table if not exists public.registros (
   id           bigint generated always as identity primary key,
@@ -34,8 +36,10 @@ create table if not exists public.registros (
   cuenta_id    uuid references public.cuentas (id) on delete set null,
   cuenta_alias text not null,
   monto        numeric(14, 2) not null,
-  payload      text not null
+  payload      text not null,
+  nombre       text                              -- nombre del usuario en el momento del cobro
 );
+alter table public.registros add column if not exists nombre text;
 create index if not exists registros_creado_idx on public.registros (creado desc);
 create index if not exists registros_usuario_idx on public.registros (usuario_id, creado desc);
 
@@ -196,11 +200,30 @@ $$;
 -- ---------- Funciones que usa la app ----------
 create or replace function public.mi_perfil()
 returns json language sql stable security definer set search_path = public as $$
-  select json_build_object('usuario', p.usuario, 'rol', p.rol, 'activo', p.activo, 'cuenta', c.alias)
+  select json_build_object('usuario', p.usuario, 'nombre', p.nombre, 'rol', p.rol, 'activo', p.activo, 'cuenta', c.alias)
   from public.perfiles p
   left join public.cuentas c on c.id = p.cuenta_id
   where p.id = auth.uid()
 $$;
+
+-- Cada usuario puede cambiar SU nombre para mostrar (nada más de su perfil).
+create or replace function public.cambiar_mi_nombre(p_nombre text)
+returns json language plpgsql security definer set search_path = public as $$
+declare
+  v_nombre text := nullif(btrim(regexp_replace(coalesce(p_nombre, ''), '\s+', ' ', 'g')), '');
+begin
+  if auth.uid() is null then
+    raise exception 'Inicia sesión para cambiar tu nombre.';
+  end if;
+  if v_nombre is not null and char_length(v_nombre) > 30 then
+    raise exception 'El nombre puede tener hasta 30 caracteres.';
+  end if;
+  update public.perfiles set nombre = v_nombre where id = auth.uid() and activo;
+  if not found then
+    raise exception 'Tu usuario está desactivado o no está configurado.';
+  end if;
+  return json_build_object('nombre', v_nombre);
+end $$;
 
 -- Arma el QR de un monto, lo registra y lo devuelve. Es lo único que puede
 -- hacer un asesor: nunca recibe el código base.
@@ -242,8 +265,8 @@ begin
   end if;
 
   v_payload := public.reemplazar_monto(v_cuenta.codigo, v_monto);
-  insert into public.registros (usuario_id, usuario, cuenta_id, cuenta_alias, monto, payload)
-  values (v_uid, v_perfil.usuario, v_cuenta.id, v_cuenta.alias, v_monto, v_payload);
+  insert into public.registros (usuario_id, usuario, nombre, cuenta_id, cuenta_alias, monto, payload)
+  values (v_uid, v_perfil.usuario, coalesce(v_perfil.nombre, v_perfil.usuario), v_cuenta.id, v_cuenta.alias, v_monto, v_payload);
 
   return json_build_object(
     'payload', v_payload,
@@ -279,7 +302,9 @@ grant select on public.registros to authenticated;
 
 revoke execute on function public.generar_qr(numeric, uuid) from public, anon;
 revoke execute on function public.mi_perfil() from public, anon;
+revoke execute on function public.cambiar_mi_nombre(text) from public, anon;
 revoke execute on function public.es_admin() from public, anon;
 grant execute on function public.generar_qr(numeric, uuid) to authenticated;
 grant execute on function public.mi_perfil() to authenticated;
+grant execute on function public.cambiar_mi_nombre(text) to authenticated;
 grant execute on function public.es_admin() to authenticated;
