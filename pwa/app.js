@@ -315,6 +315,7 @@
     for (const element of document.querySelectorAll('[data-admin]')) element.hidden = !isAdmin();
     byId('reg-user-box').hidden = !isAdmin();
     document.querySelector('#reg-table th[data-col="usuario"]').hidden = !isAdmin();
+    document.querySelector('#reg-table th[data-col="select"]').hidden = !isAdmin();
     byId('reg-title').textContent = isAdmin() ? 'Cobros generados' : 'Mis cobros';
     byId('reg-intro').textContent = isAdmin()
       ? 'Cada QR que se genera queda anotado aquí con su monto, su usuario y su hora.'
@@ -477,10 +478,31 @@
     return td;
   }
 
+  const selected = new Set();
+
+  function updateSelection() {
+    byId('reg-delete').disabled = selected.size === 0;
+    byId('reg-delete').textContent = selected.size ? `Borrar seleccionados (${selected.size})` : 'Borrar seleccionados';
+    const all = byId('reg-select-all');
+    all.checked = registros.length > 0 && selected.size === registros.length;
+    all.indeterminate = selected.size > 0 && selected.size < registros.length;
+  }
+
   function renderRegistro() {
+    for (const id of [...selected]) if (!registros.some((row) => row.id === id)) selected.delete(id);
     const body = document.querySelector('#reg-table tbody');
     body.replaceChildren(...registros.map((row) => {
       const tr = document.createElement('tr');
+      if (isAdmin()) {
+        const box = document.createElement('input');
+        box.type = 'checkbox';
+        box.checked = selected.has(row.id);
+        box.setAttribute('aria-label', `Seleccionar el cobro de ${money(row.monto)}`);
+        box.addEventListener('change', () => { if (box.checked) selected.add(row.id); else selected.delete(row.id); updateSelection(); });
+        const td = document.createElement('td');
+        td.append(box);
+        tr.append(td);
+      }
       tr.append(cell(new Date(row.creado).toLocaleString('es-CO', { dateStyle: 'short', timeStyle: 'short' })));
       if (isAdmin()) tr.append(cell(displayName(row)));
       tr.append(cell(row.cuenta_alias), cell(money(row.monto), 'num'));
@@ -512,7 +534,27 @@
       box.hidden = false;
     } else { box.replaceChildren(); box.hidden = true; }
     byId('reg-csv').disabled = !registros.length;
+    updateSelection();
   }
+
+  byId('reg-select-all').addEventListener('change', (event) => {
+    selected.clear();
+    if (event.target.checked) for (const row of registros) selected.add(row.id);
+    renderRegistro();
+  });
+
+  byId('reg-delete').addEventListener('click', () => action('borrar', async () => {
+    const ids = [...selected];
+    if (!ids.length) return;
+    const sum = registros.filter((row) => selected.has(row.id)).reduce((total, row) => total + Number(row.monto), 0);
+    if (!window.confirm(`¿Borrar ${ids.length} ${ids.length === 1 ? 'registro' : 'registros'} (${money(sum)})? No se puede deshacer.`)) return;
+    const { data, error } = await supa.from('registros').delete().in('id', ids).select('id');
+    if (error) throw error;
+    if ((data || []).length !== ids.length) throw new Error('No se pudieron borrar todos. Actualiza e inténtalo de nuevo.');
+    selected.clear();
+    await loadRegistro();
+    feedback('reg-feedback', `${ids.length === 1 ? 'Registro borrado' : `${ids.length} registros borrados`}.`, 'success');
+  }, 'reg-feedback', byId('reg-delete')));
 
   byId('reg-refresh').addEventListener('click', () => action('reg', loadRegistro, 'reg-feedback', byId('reg-refresh')));
   byId('reg-period').addEventListener('change', () => action('reg', loadRegistro, 'reg-feedback'));

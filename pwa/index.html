@@ -89,11 +89,12 @@
           <div class="connection-actions upload-actions">
             <button id="reg-refresh" type="button" class="button button-secondary">Actualizar</button>
             <button id="reg-csv" type="button" class="button button-quiet" data-admin hidden>Descargar CSV</button>
+            <button id="reg-delete" type="button" class="button button-quiet" data-admin hidden disabled>Borrar seleccionados</button>
           </div>
           <p id="reg-feedback" class="feedback" role="status" aria-live="polite"></p>
           <p id="reg-total" class="reg-total"></p>
           <div id="reg-by-user" class="table-wrap" hidden></div>
-          <div class="table-wrap"><table class="table" id="reg-table"><thead><tr><th>Fecha</th><th data-col="usuario">Usuario</th><th>Cuenta</th><th class="num">Monto</th></tr></thead><tbody></tbody></table></div>
+          <div class="table-wrap"><table class="table" id="reg-table"><thead><tr><th data-col="select" hidden><input id="reg-select-all" type="checkbox" aria-label="Seleccionar todos"></th><th>Fecha</th><th data-col="usuario">Usuario</th><th>Cuenta</th><th class="num">Monto</th></tr></thead><tbody></tbody></table></div>
         </section>
 
         <section id="tab-cuentas" class="card" data-panel aria-labelledby="cta-title" hidden>
