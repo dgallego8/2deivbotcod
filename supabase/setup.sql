@@ -285,6 +285,7 @@ drop policy if exists cuentas_admin   on public.cuentas;
 drop policy if exists perfiles_ver    on public.perfiles;
 drop policy if exists perfiles_admin  on public.perfiles;
 drop policy if exists registros_ver   on public.registros;
+drop policy if exists registros_borrar on public.registros;
 
 create policy cuentas_admin on public.cuentas
   for all to authenticated using (public.es_admin()) with check (public.es_admin());
@@ -294,11 +295,14 @@ create policy perfiles_admin on public.perfiles
   for update to authenticated using (public.es_admin()) with check (public.es_admin());
 create policy registros_ver on public.registros
   for select to authenticated using (usuario_id = auth.uid() or public.es_admin());
+-- Solo el administrador puede borrar registros (los QR que no terminaron en un pago).
+create policy registros_borrar on public.registros
+  for delete to authenticated using (public.es_admin());
 
 revoke all on public.cuentas, public.perfiles, public.registros from anon, authenticated;
 grant select, insert, update, delete on public.cuentas to authenticated;
 grant select, update on public.perfiles to authenticated;
-grant select on public.registros to authenticated;
+grant select, delete on public.registros to authenticated;
 
 revoke execute on function public.generar_qr(numeric, uuid) from public, anon;
 revoke execute on function public.mi_perfil() from public, anon;
