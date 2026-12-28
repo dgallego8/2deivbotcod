@@ -1,5 +1,5 @@
 {
-  "supabaseUrl": "",
-  "supabaseAnonKey": "",
+  "supabaseUrl": "https://kpuiudwfhplgyecxoggs.supabase.co",
+  "supabaseAnonKey": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImtwdWl1ZHdmaHBsZ3llY3hvZ2dzIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTg0ODE1NjAsImV4cCI6MjExNDA1NzU2MH0.PB2Wk2eUyRB3QKL8WEq30d1dhczJ4aI9qLvCz4VyNqY",
   "dominioUsuario": "mibot.app"
 }
