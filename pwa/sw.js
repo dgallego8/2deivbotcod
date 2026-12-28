@@ -8,11 +8,11 @@ const PRECACHE = [
   'index.html',
   'style.css',
   'pwa.css',
-  'contrasena.html',
   'app.js',
   'manifest.json',
   'vendor/qrcode.min.js',
   'vendor/jsQR.js',
+  'vendor/supabase.js',
   'assets/plantilla-hd.png',
   'assets/fonts/montserrat-700.woff2',
   'icons/icon-192.png',
@@ -26,8 +26,8 @@ self.addEventListener('install', (event) => {
     const cache = await caches.open(CACHE);
     // cache: 'reload' evita guardar copias viejas de la caché HTTP del navegador.
     await cache.addAll(PRECACHE.map((url) => new Request(url, { cache: 'reload' })));
-    // Estos archivos los sube el dueño; si aún no existen (404) no se bloquea la instalación.
-    await Promise.all(['data/codigo-base.txt', 'data/acceso.json'].map((url) => cache.add(new Request(url, { cache: 'reload' })).catch(() => {})));
+    // La configuración del servidor la pone el dueño; si aún no existe (404) no se bloquea la instalación.
+    await Promise.all(['data/config.json'].map((url) => cache.add(new Request(url, { cache: 'reload' })).catch(() => {})));
     await self.skipWaiting();
   })());
 });
