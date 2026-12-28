@@ -46,3 +46,5 @@ select:focus{outline:3px solid #d6e6cc;border-color:#729575}
 .user-controls{display:flex;flex-direction:column;gap:8px;flex:1 1 100%;margin-top:6px}
 .check{display:flex;align-items:center;gap:8px;margin:0;font-weight:500}
 .check input{width:auto;display:inline-block}
+.subtitle{font-size:1rem;font-weight:650;margin:26px 0 4px;letter-spacing:-.01em}
+#newuser-form{margin-top:8px;border-top:1px solid var(--line);padding-top:6px}

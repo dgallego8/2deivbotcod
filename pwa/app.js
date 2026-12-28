@@ -36,6 +36,9 @@
     const message = String(error?.message || error || '');
     if (/failed to fetch|networkerror|load failed|network request failed/i.test(message)) return 'Sin conexión con el servidor. Revisa tu internet e intenta de nuevo.';
     if (/invalid login credentials/i.test(message)) return 'Usuario o contraseña incorrectos.';
+    if (/failed to send a request to the edge function/i.test(message)) return 'Sin conexión con el servidor. Revisa tu internet e intenta de nuevo.';
+    if (/at least 6 characters/i.test(message)) return 'La contraseña debe tener al menos 6 caracteres.';
+    if (/different from the old|same_password/i.test(message)) return 'La contraseña nueva debe ser distinta de la actual.';
     if (/duplicate key|already exists|unique/i.test(message)) return 'Ya hay una cuenta con ese alias. Elige otro.';
     if (/jwt expired|invalid jwt|not authenticated|jwt/i.test(message)) return 'Tu sesión venció. Entra de nuevo.';
     return message || 'No se pudo completar la operación.';
@@ -302,11 +305,12 @@
   }
 
   function isAdmin() { return me?.rol === 'admin'; }
+  const displayName = (person) => person.nombre || person.usuario;
 
   function showApp() {
     show('setup-card', false); show('login-card', false); show('app-view', true);
     show('intro', false); show('session-chip', true);
-    byId('session-user').textContent = me.usuario;
+    byId('session-user').textContent = displayName(me);
     byId('session-role').textContent = isAdmin() ? 'Administrador' : 'Asesor';
     for (const element of document.querySelectorAll('[data-admin]')) element.hidden = !isAdmin();
     byId('reg-user-box').hidden = !isAdmin();
@@ -325,6 +329,7 @@
     if (name === 'registro') loadRegistro().catch((error) => feedback('reg-feedback', friendly(error), 'error'));
     if (name === 'cuentas') loadCuentas().catch((error) => feedback('account-feedback', friendly(error), 'error'));
     if (name === 'usuarios') loadUsuarios().catch((error) => feedback('user-feedback', friendly(error), 'error'));
+    if (name === 'cuenta') prepareAccount();
   }
 
   byId('tabs').addEventListener('click', (event) => {
@@ -441,19 +446,19 @@
 
   async function loadRegistro() {
     if (isAdmin()) {
-      const { data } = await supa.from('perfiles').select('usuario').order('usuario');
+      const { data } = await supa.from('perfiles').select('usuario,nombre').order('usuario');
       const select = byId('reg-user');
       const current = select.value;
       select.replaceChildren(...[{ usuario: '' }, ...(data || [])].map((row) => {
         const option = document.createElement('option');
         option.value = row.usuario;
-        option.textContent = row.usuario || 'Todos';
+        option.textContent = row.usuario ? displayName(row) : 'Todos';
         return option;
       }));
       select.value = current;
     }
     feedback('reg-feedback', 'Cargando…');
-    let query = supa.from('registros').select('id,creado,usuario,cuenta_alias,monto').order('creado', { ascending: false }).limit(1000);
+    let query = supa.from('registros').select('id,creado,usuario,nombre,cuenta_alias,monto').order('creado', { ascending: false }).limit(1000);
     const since = sinceDate(byId('reg-period').value);
     if (since) query = query.gte('creado', since.toISOString());
     const user = byId('reg-user').value;
@@ -477,7 +482,7 @@
     body.replaceChildren(...registros.map((row) => {
       const tr = document.createElement('tr');
       tr.append(cell(new Date(row.creado).toLocaleString('es-CO', { dateStyle: 'short', timeStyle: 'short' })));
-      if (isAdmin()) tr.append(cell(row.usuario));
+      if (isAdmin()) tr.append(cell(displayName(row)));
       tr.append(cell(row.cuenta_alias), cell(money(row.monto), 'num'));
       return tr;
     }));
@@ -488,7 +493,7 @@
     const box = byId('reg-by-user');
     const byUser = new Map();
     for (const row of registros) {
-      const entry = byUser.get(row.usuario) || { count: 0, sum: 0 };
+      const entry = byUser.get(row.usuario) || { count: 0, sum: 0, name: displayName(row) };
       entry.count += 1; entry.sum += Number(row.monto);
       byUser.set(row.usuario, entry);
     }
@@ -499,7 +504,7 @@
       const tbody = document.createElement('tbody');
       for (const [usuario, entry] of [...byUser].sort((a, b) => b[1].sum - a[1].sum)) {
         const tr = document.createElement('tr');
-        tr.append(cell(usuario), cell(String(entry.count), 'num'), cell(money(entry.sum), 'num'));
+        tr.append(cell(entry.name), cell(String(entry.count), 'num'), cell(money(entry.sum), 'num'));
         tbody.append(tr);
       }
       table.append(tbody);
@@ -516,7 +521,7 @@
   byId('reg-csv').addEventListener('click', () => {
     const escapeCsv = (value) => `"${String(value).replace(/"/g, '""')}"`;
     const lines = [['Fecha', 'Usuario', 'Cuenta', 'Monto'].join(',')].concat(registros.map((row) => [
-      escapeCsv(new Date(row.creado).toLocaleString('es-CO')), escapeCsv(row.usuario), escapeCsv(row.cuenta_alias), Math.round(Number(row.monto)),
+      escapeCsv(new Date(row.creado).toLocaleString('es-CO')), escapeCsv(displayName(row)), escapeCsv(row.cuenta_alias), Math.round(Number(row.monto)),
     ].join(',')));
     const blob = new Blob(['\uFEFF' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8' });
     const link = document.createElement('a');
@@ -624,12 +629,35 @@
   });
 
   // ---------- Usuarios (solo administrador) ----------
+  // Crear usuarios y cambiar contraseñas pide permisos que la página no tiene: lo hace una
+  // función del servidor que solo deja pasar a un administrador activo.
+  async function manageUsers(body) {
+    const { data, error } = await supa.functions.invoke('gestionar-usuarios', { body });
+    if (error) {
+      let message = error.message;
+      try { const detail = await error.context.json(); if (detail?.error) message = detail.error; } catch { /* Se usa el mensaje general. */ }
+      throw new Error(message);
+    }
+    return data;
+  }
+
+  // Contraseña legible (sin l, i, o, 0, 1), por ejemplo: w3ay-5mn7-9wb8-9eu4.
+  function generatePassword() {
+    const letters = 'abcdefghjkmnpqrstuvwxyz23456789';
+    const bytes = crypto.getRandomValues(new Uint8Array(16));
+    const chars = Array.from(bytes, (byte) => letters[byte % letters.length]);
+    return [0, 4, 8, 12].map((start) => chars.slice(start, start + 4).join('')).join('-');
+  }
+
   async function loadUsuarios() {
     const [{ data: perfiles, error }, { data: lista }] = await Promise.all([
-      supa.from('perfiles').select('id,usuario,rol,cuenta_id,activo').order('usuario'),
+      supa.from('perfiles').select('id,usuario,nombre,rol,cuenta_id,activo').order('usuario'),
       supa.from('cuentas').select('id,alias,activa').order('creada'),
     ]);
     if (error) throw error;
+    const accountSelect = byId('newuser-account');
+    accountSelect.replaceChildren(Object.assign(document.createElement('option'), { value: '', textContent: 'Sin cuenta por ahora' }),
+      ...(lista || []).filter((cuenta) => cuenta.activa).map((cuenta) => Object.assign(document.createElement('option'), { value: cuenta.id, textContent: cuenta.alias })));
     const box = byId('user-list');
     box.replaceChildren(...(perfiles || []).map((perfil) => {
       const row = document.createElement('div');
@@ -640,7 +668,7 @@
       icon.textContent = perfil.rol === 'admin' ? 'AD' : 'AS';
       const body = document.createElement('div');
       const name = document.createElement('strong');
-      name.textContent = perfil.usuario;
+      name.textContent = perfil.nombre && perfil.nombre !== perfil.usuario ? `${perfil.nombre} (${perfil.usuario})` : perfil.usuario;
       const info = document.createElement('span');
       info.textContent = perfil.rol === 'admin' ? 'Administrador · ve y cambia todo' : 'Asesor · solo genera QR de su cuenta';
       body.append(name, info);
@@ -675,11 +703,79 @@
         feedback('user-feedback', check.checked ? `${perfil.usuario} puede entrar de nuevo.` : `${perfil.usuario} ya no puede generar QR.`, 'success');
       }, 'user-feedback'));
       label.append(check, document.createTextNode(' Activo'));
-      controls.append(select, label);
+      const reset = smallButton('Nueva contraseña', perfil.usuario, () => action('usuario', async () => {
+        const answer = window.prompt(`Contraseña nueva para «${perfil.usuario}» (mínimo 6 caracteres). Déjala vacía para generar una:`, '');
+        if (answer === null) return;
+        const clave = answer.trim() || generatePassword();
+        await manageUsers({ accion: 'clave', usuario: perfil.usuario, clave });
+        feedback('user-feedback', `Contraseña de ${perfil.usuario} cambiada. La nueva es: ${clave}`, 'success');
+      }, 'user-feedback'));
+      controls.append(select, label, reset);
       row.append(icon, body, controls);
       return row;
     }));
   }
+
+  byId('newuser-generate').addEventListener('click', () => { byId('newuser-pass').value = generatePassword(); });
+
+  byId('newuser-form').addEventListener('submit', (event) => {
+    event.preventDefault();
+    action('usuario-nuevo', async () => {
+      const usuario = byId('newuser-name').value.trim().toLowerCase();
+      const clave = byId('newuser-pass').value.trim();
+      if (!/^[a-z0-9][a-z0-9._-]{1,29}$/.test(usuario)) throw new Error('El usuario debe tener de 2 a 30 caracteres: letras, números, punto, guion o guion bajo, sin espacios.');
+      if (clave.length < 6) throw new Error('La contraseña debe tener al menos 6 caracteres.');
+      feedback('user-feedback', 'Creando el usuario…');
+      await manageUsers({ accion: 'crear', usuario, clave, nombre: byId('newuser-display').value, dominio: config.dominioUsuario || 'mibot.app' });
+      const account = byId('newuser-account').value;
+      if (account) {
+        const { error } = await supa.from('perfiles').update({ cuenta_id: account }).eq('usuario', usuario);
+        if (error) throw error;
+      }
+      const shown = account ? byId('newuser-account').selectedOptions[0].textContent : 'ninguna todavía';
+      for (const id of ['newuser-name', 'newuser-display', 'newuser-pass']) byId(id).value = '';
+      await loadUsuarios();
+      feedback('user-feedback', `Usuario creado: ${usuario} · contraseña: ${clave} · cuenta: ${shown}. Pásale estos datos; podrá cambiar su contraseña en «Mi cuenta».`, 'success');
+    }, 'user-feedback', byId('newuser-button'));
+  });
+
+  // ---------- Mi cuenta (nombre y contraseña) ----------
+  function prepareAccount() {
+    byId('me-login').textContent = me.usuario;
+    byId('me-name').value = me.nombre || '';
+    feedback('name-feedback', '');
+    feedback('password-feedback', '');
+  }
+
+  byId('name-form').addEventListener('submit', (event) => {
+    event.preventDefault();
+    action('nombre', async () => {
+      const { data, error } = await supa.rpc('cambiar_mi_nombre', { p_nombre: byId('me-name').value });
+      if (error) throw error;
+      me.nombre = data?.nombre || null;
+      byId('session-user').textContent = displayName(me);
+      byId('me-name').value = me.nombre || '';
+      feedback('name-feedback', me.nombre ? `Listo: ahora apareces como «${me.nombre}».` : 'Quitaste tu nombre: se muestra tu usuario.', 'success');
+    }, 'name-feedback', byId('name-button'));
+  });
+
+  byId('password-form').addEventListener('submit', (event) => {
+    event.preventDefault();
+    action('clave', async () => {
+      const current = byId('pw-current').value;
+      const next = byId('pw-new').value;
+      if (next.length < 6) throw new Error('La contraseña debe tener al menos 6 caracteres.');
+      if (next !== byId('pw-new2').value) throw new Error('Las dos contraseñas nuevas no coinciden.');
+      if (next === current) throw new Error('La contraseña nueva debe ser distinta de la actual.');
+      // Se comprueba la contraseña actual antes de cambiarla.
+      const check = await supa.auth.signInWithPassword({ email: userToEmail(me.usuario), password: current });
+      if (check.error) throw new Error('La contraseña actual no es correcta.');
+      const { error } = await supa.auth.updateUser({ password: next });
+      if (error) throw error;
+      for (const id of ['pw-current', 'pw-new', 'pw-new2']) byId(id).value = '';
+      feedback('password-feedback', 'Contraseña cambiada. Úsala la próxima vez que entres.', 'success');
+    }, 'password-feedback', byId('password-button'));
+  });
 
   // ---------- Arranque ----------
   async function loadConfig() {
